@@ -11,7 +11,9 @@
         }
         #map-container { 
             width: 100%; height: 100%; position: relative; touch-action: none; 
+            cursor: grab; user-select: none; -webkit-user-select: none;
         }
+        #map-container:active { cursor: grabbing; }
         #map { 
             width: 2400px; height: 2400px; background-color: white; 
             position: absolute; transform-origin: 0 0; 
@@ -181,7 +183,7 @@
             {
                 id: 'liberalism', name: 'リベラル（自由主義）', x: 45, y: 55,
                 labelOffset: { x: -160, y: -30 },
-                desc: '個人の尊厳、基本的人権、自由な意思表明や思想の多様性を重視すると同時に、市場のふじょうどうや過度な格差に対して政府による一定の調整を許容する思想。言論や表現の自由、少数者の権利保護を重んじ、格差の是正や教育・セーフティネット整備における政府の積極的役割を肯定する。平和主義や国際協調を尊重し、現代ではジョン・ロールズの正義論（機会の公平と弱者保護）を思想的基盤とする。',
+                desc: '個人の尊厳、基本的人権、自由な意思表明や思想の多様性を重視すると同時に、市場の不平等や過度な格差に対して政府による一定の調整を許容する思想。言論や表現の自由、少数者の権利保護を重んじ、格差の是正や教育・セーフティネット整備における政府の積極的役割を肯定する。平和主義や国際協調を尊重し、現代ではジョン・ロールズの正義論（機会の公平と弱者保護）を思想的基盤とする。',
                 links: [{ title: 'Wikipediaを読む', url: 'https://ja.wikipedia.org/wiki/自由主義' }]
             },
 {
@@ -428,6 +430,9 @@
                 links: [{ title: 'Wikipediaを読む', url: 'https://ja.wikipedia.org/wiki/自由市場無政府主義' }]
             }
         ];
+        // Set when a drag ends, so the click event that follows a drag
+        // starting on a point/label does not also open the modal.
+        let suppressClickUntil = 0;
         const mapEl = document.getElementById('map');
         ideologies.forEach(item => {
             const point = document.createElement('div');
@@ -436,6 +441,7 @@
             point.style.top = item.y + '%';
             point.onclick = (e) => {
                 e.stopPropagation();
+                if (Date.now() < suppressClickUntil) return;
                 openModal(item);
             };
             const label = document.createElement('div');
@@ -445,6 +451,7 @@
             label.style.top = `calc(${item.y}% + ${item.labelOffset.y}px)`;
             label.onclick = (e) => {
                 e.stopPropagation();
+                if (Date.now() < suppressClickUntil) return;
                 openModal(item);
             };
             mapEl.appendChild(point);
@@ -454,6 +461,23 @@
         const MAP_SIZE = 2400;
         let scale = 1;
         let posX = 0, posY = 0;
+        let prevScreenW = window.innerWidth;
+        let prevScreenH = window.innerHeight;
+        // Keep the map from being panned completely off screen. An edge may
+        // move past the viewport edge only by a margin (enough to show the
+        // axis labels drawn just outside the map); when the whole map fits
+        // inside the viewport it has to stay inside, plus that margin.
+        function clampPos() {
+            const margin = 80 * scale;
+            const mapW = MAP_SIZE * scale;
+            const mapH = MAP_SIZE * scale;
+            const minX = Math.min(margin, window.innerWidth - mapW - margin);
+            const maxX = Math.max(margin, window.innerWidth - mapW - margin);
+            const minY = Math.min(margin, window.innerHeight - mapH - margin);
+            const maxY = Math.max(margin, window.innerHeight - mapH - margin);
+            posX = Math.min(maxX, Math.max(minX, posX));
+            posY = Math.min(maxY, Math.max(minY, posY));
+        }
         const initMapScale = () => {
             const screenW = window.innerWidth;
             const screenH = window.innerHeight;
@@ -463,27 +487,51 @@
             scale = Math.min(screenW, screenH) / 1200;
             posX = screenW / 2 - (MAP_SIZE / 2) * scale;
             posY = screenH / 2 - (MAP_SIZE / 2) * scale;
+            prevScreenW = screenW;
+            prevScreenH = screenH;
             applyTransform();
         };
-        window.addEventListener('resize', initMapScale);
+        // On resize, keep the current scale and keep the map point shown at
+        // the center of the screen centered, instead of resetting pan/zoom.
+        window.addEventListener('resize', () => {
+            const screenW = window.innerWidth;
+            const screenH = window.innerHeight;
+            posX += (screenW - prevScreenW) / 2;
+            posY += (screenH - prevScreenH) / 2;
+            prevScreenW = screenW;
+            prevScreenH = screenH;
+            applyTransform();
+        });
         function applyTransform() {
+            clampPos();
             mapEl.style.transform = `translate(${posX}px, ${posY}px) scale(${scale})`;
         }
-        function zoomAtCenter(factor) {
+        function zoomAtPoint(factor, pointX, pointY) {
             const minScale = Math.min(window.innerWidth, window.innerHeight) / (MAP_SIZE + 400);
             const maxScale = 2;
             const newScale = Math.min(maxScale, Math.max(minScale, scale * factor));
             factor = newScale / scale;
-            const screenCenterX = window.innerWidth / 2;
-            const screenCenterY = window.innerHeight / 2;
-            posX = screenCenterX - (screenCenterX - posX) * factor;
-            posY = screenCenterY - (screenCenterY - posY) * factor;
+            posX = pointX - (pointX - posX) * factor;
+            posY = pointY - (pointY - posY) * factor;
             scale = newScale;
             applyTransform();
         }
+        function zoomAtCenter(factor) {
+            zoomAtPoint(factor, window.innerWidth / 2, window.innerHeight / 2);
+        }
+        container.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            // Normalize line/page scrolling to pixels. Ctrl+wheel is how
+            // trackpad pinch gestures arrive, with much smaller deltas.
+            const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? window.innerHeight : 1;
+            const speed = e.ctrlKey ? 0.01 : 0.0015;
+            const factor = Math.exp(-e.deltaY * unit * speed);
+            zoomAtPoint(factor, e.clientX, e.clientY);
+        }, { passive: false });
         function zoomIn() { zoomAtCenter(1.3); }
         function zoomOut() { zoomAtCenter(1 / 1.3); }
         let isDragging = false;
+        let dragMoved = false;
         let startX, startY, initialPosX, initialPosY;
         let initialPinchDistance = null;
         let initialScale = 1;
@@ -494,7 +542,9 @@
         window.addEventListener('mouseup', dragEnd);
         window.addEventListener('touchend', dragEnd);
         function dragStart(e) {
-            if (e.target.closest('.point') || e.target.closest('.point-label') || e.target.closest('#zoom-controls') || e.target.closest('#modal')) return;
+            // Points and labels are valid drag starts too; a plain click on
+            // them still opens the modal (see suppressClickUntil).
+            if (e.target.closest('#zoom-controls') || e.target.closest('#modal')) return;
             if (e.type === 'touchstart') {
                 if (e.touches.length === 2) {
                     initialPinchDistance = Math.hypot(
@@ -502,6 +552,7 @@
                         e.touches[0].pageY - e.touches[1].pageY
                     );
                     initialScale = scale;
+                    dragMoved = true;
                     return;
                 }
                 startX = e.touches[0].pageX;
@@ -511,6 +562,7 @@
                 startY = e.pageY;
             }
             isDragging = true;
+            dragMoved = false;
             initialPosX = posX;
             initialPosY = posY;
         }
@@ -529,12 +581,17 @@
             if (!isDragging) return;
             let currentX = e.type === 'touchmove' ? e.touches[0].pageX : e.pageX;
             let currentY = e.type === 'touchmove' ? e.touches[0].pageY : e.pageY;
+            if (Math.hypot(currentX - startX, currentY - startY) > 5) dragMoved = true;
             posX = initialPosX + (currentX - startX);
             posY = initialPosY + (currentY - startY);
             applyTransform();
         }
         function dragEnd() {
+            if ((isDragging || initialPinchDistance) && dragMoved) {
+                suppressClickUntil = Date.now() + 300;
+            }
             isDragging = false;
+            dragMoved = false;
             initialPinchDistance = null;
         }
         const modal = document.getElementById('modal');
